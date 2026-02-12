@@ -1,0 +1,214 @@
+function rbw_filter_app_final_v4
+%% ----------------- GUI Setup -----------------
+fig=uifigure('Name','RBW Filter Tool','Position',[50 50 1250 820]);
+
+units={'Hz','kHz','MHz','GHz'};
+scale=[1 1e3 1e6 1e9];
+toHz=@(v,u) v*scale(strcmp(units,u));
+
+FMIN=0; FMAX=3000; 
+DB_FLOOR=-140;
+
+%% -------- Input Tones --------
+names={'IF','F1','F2','F3','F4'};
+y=760;
+
+for i=1:5
+    tone(i).en=uicheckbox(fig,'Text',names{i},...
+        'Position',[20 y 50 22],'Value',i==1);
+
+    tone(i).freq=uieditfield(fig,'numeric',...
+        'Position',[80 y 70 22],'Value',10);
+
+    tone(i).unit=uidropdown(fig,'Items',units,...
+        'Position',[160 y 70 22],'Value','MHz');
+
+    uilabel(fig,'Text','Amp (dB)',...
+        'Position',[240 y 60 22]);
+
+    tone(i).amp=uieditfield(fig,'numeric',...
+        'Position',[300 y 60 22],'Value',0);
+
+    y=y-35;
+end
+
+%% -------- Filter Controls --------
+uilabel(fig,'Text','Selectivity BW60/BW3',...
+    'Position',[20 570 180 22]);
+
+selectivity=uispinner(fig,'Limits',[1.1 100],...
+    'Value',3,'Position',[20 550 80 22]);
+
+uilabel(fig,'Text','Start Cutoff',...
+    'Position',[20 510 120 22]);
+
+startF=uieditfield(fig,'numeric','Value',8,...
+    'Position',[20 490 80 22]);
+
+startU=uidropdown(fig,'Items',units,'Value','MHz',...
+    'Position',[110 490 70 22]);
+
+uilabel(fig,'Text','End Cutoff',...
+    'Position',[20 460 120 22]);
+
+endF=uieditfield(fig,'numeric','Value',12,...
+    'Position',[20 440 80 22]);
+
+endU=uidropdown(fig,'Items',units,'Value','MHz',...
+    'Position',[110 440 70 22]);
+
+%% -------- White Noise --------
+noiseEnable=uicheckbox(fig,'Text','White Noise',...
+    'Position',[20 400 100 22]);
+
+noiseLevel=uieditfield(fig,'numeric',...
+    'Position',[120 400 60 22],'Value',-90);
+
+uilabel(fig,'Text','dB','Position',[185 400 30 22]);
+
+%% -------- Autoscale --------
+autoscale=uicheckbox(fig,'Text','Auto Scale',...
+    'Position',[20 360 120 22]);
+
+%% -------- Details Box --------
+uilabel(fig,'Text','Details of Filter',...
+    'FontWeight','bold',...
+    'Position',[20 320 150 22]);
+
+results=uitextarea(fig,'Position',[20 40 250 280],'Editable','off');
+
+%% -------- Axes --------
+ax1=uiaxes(fig,'Position',[400 420 800 350]);
+title(ax1,'Filter Shape & Input Signals')
+xlabel(ax1,'MHz'); ylabel(ax1,'dB')
+
+ax2=uiaxes(fig,'Position',[400 80 800 280]);
+title(ax2,'Output Spectrum')
+xlabel(ax2,'MHz'); ylabel(ax2,'dB')
+
+%% -------- EXIT Button --------
+uibutton(fig,'Text','EXIT',...
+    'BackgroundColor',[1 0 0],...
+    'FontColor',[1 1 1],...
+    'Position',[575 10 100 40],...
+    'ButtonPushedFcn',@(btn,event)doExit);
+
+%% -------- Callback Registration --------
+controls=findall(fig,'-property','ValueChangedFcn');
+for k=1:length(controls)
+    try controls(k).ValueChangedFcn=@(~,~)update(); end
+end
+
+update()
+
+%% ==================== Update Function ====================
+function update()
+    f1=toHz(startF.Value,startU.Value);
+    f2=toHz(endF.Value,endU.Value);
+    if f2<=f1; return; end
+
+    BW3=f2-f1;
+    BW60=BW3*selectivity.Value;
+    center=(f1+f2)/2;
+    f60_low=center-BW60/2;
+    f60_high=center+BW60/2;
+
+    k=BW3/(12*selectivity.Value);
+
+    f=linspace(0,FMAX*1e6,5000);
+    rise=1./(1+exp(-(f-f1)/k));
+    fall=1./(1+exp((f-f2)/k));
+    H=rise.*fall;
+    HdB=20*log10(H+1e-12);
+
+    %% autoscale
+    axesList=[ax1 ax2];
+    for ax=axesList
+        if autoscale.Value
+            ax.XLimMode='auto'; ax.YLimMode='auto';
+        else
+            ax.XLim=[FMIN FMAX];
+            ax.YLim=[DB_FLOOR 20];
+        end
+    end
+
+    %% ----- Upper Plot: Filter + Input + Noise -----
+    cla(ax1); hold(ax1,'on')
+    plot(ax1,f/1e6,HdB,'Color',[0.5 0.5 0.5],'LineWidth',2,'DisplayName','Filter Shape')
+
+    colors=lines(5);
+    tones=[]; amps=[]; gains=[];
+    for i=1:5
+        if tone(i).en.Value
+            fhz=toHz(tone(i).freq.Value,tone(i).unit.Value);
+            x=fhz/1e6;
+            amp=tone(i).amp.Value;
+
+            line(ax1,[x x],[DB_FLOOR amp],...
+                'Color',colors(i,:),'LineWidth',2)
+
+            text(ax1,x,amp,...
+                sprintf(' %.1f MHz\n %.1f dB',x,amp),...
+                'Color',colors(i,:))
+
+            tones(end+1)=x;
+            amps(end+1)=amp;
+            gains(end+1)=interp1(f,HdB,fhz,'linear',DB_FLOOR);
+        end
+    end
+
+    %% White noise: constant across all frequencies
+    if noiseEnable.Value
+        N=200;
+        nf=linspace(FMIN,FMAX,N);
+        noise_dB=noiseLevel.Value*ones(1,N); % flat across frequency
+        % plot as light gray lines
+        for k=1:N
+            line(ax1,[nf(k) nf(k)],[DB_FLOOR noise_dB(k)],...
+                'Color',[0.8 0.8 0.8],'LineWidth',1)
+        end
+    end
+
+    legend(ax1,'show')
+    hold(ax1,'off')
+
+    %% ----- Output Spectrum -----
+    cla(ax2); hold(ax2,'on')
+    % tones
+    for i=1:length(tones)
+        out=amps(i)+gains(i);
+        line(ax2,[tones(i) tones(i)],[DB_FLOOR out],...
+            'Color',colors(i,:),'LineWidth',2)
+        text(ax2,tones(i),out,...
+            sprintf(' %.1f MHz\n %.1f dB',tones(i),out),...
+            'Color',colors(i,:))
+    end
+    % filtered white noise
+    if noiseEnable.Value
+        nf=linspace(FMIN,FMAX,200);
+        H_interp=interp1(f/1e6,HdB,nf,'linear',DB_FLOOR);
+        noise_out=noiseLevel.Value + H_interp;
+        for k=1:length(nf)
+            line(ax2,[nf(k) nf(k)],[DB_FLOOR noise_out(k)],...
+                'Color',[0.8 0.8 0.8],'LineWidth',1)
+        end
+    end
+    hold(ax2,'off')
+
+    %% ----- Details -----
+    results.Value={
+        sprintf('-3dB Lower %.3f MHz',f1/1e6)
+        sprintf('-3dB Upper %.3f MHz',f2/1e6)
+        sprintf('-60dB Lower %.3f MHz',f60_low/1e6)
+        sprintf('-60dB Upper %.3f MHz',f60_high/1e6)
+        sprintf('Selectivity %.2f',BW60/BW3)
+        };
+end
+
+%% ==================== Exit Function ====================
+function doExit
+    disp('exit')
+    close(fig)
+end
+
+end
